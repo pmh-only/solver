@@ -2,6 +2,7 @@ import 'dotenv/config'
 import { Client, Collection, Events, REST, Routes } from 'discord.js'
 import { discordClientOptions } from '../discord/client-options.js'
 import { createMessageHandler } from '../discord/gateway/messages.js'
+import { createForumCalendarHandlers } from '../features/conversation/forum-calendar.js'
 import { registerDeletedMessageTracking } from '../features/messages/deleted.js'
 import { createReactionForwardHandler } from '../discord/gateway/reactions.js'
 import {
@@ -191,6 +192,17 @@ client.on(Events.Error, (error) => {
 client.on(Events.InteractionCreate, featureRegistry.createHandler(recoverInteractionWithAgent))
 
 const handleMessage = createMessageHandler()
+const forumCalendar = createForumCalendarHandlers()
+client.on(Events.ThreadCreate, (thread, newlyCreated) => {
+  void forumCalendar.create(thread, newlyCreated).catch(() => {
+    reportRuntimeIssue('forum-calendar-create', new Error('Forum calendar creation failed'))
+  })
+})
+client.on(Events.ThreadDelete, (thread) => {
+  void forumCalendar.remove(thread).catch(() => {
+    reportRuntimeIssue('forum-calendar-delete', new Error('Forum calendar deletion failed'))
+  })
+})
 const handleModeration = createChatModerationHandler()
 registerDeletedMessageTracking(client)
 client.on(Events.MessageCreate, (message) => {

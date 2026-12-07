@@ -65,15 +65,24 @@ function functionTool(
 // A process-wide budget applies across guilds, not separately to each public channel.
 const calls: number[] = []
 const writes: number[] = []
+const linkedDeletions: number[] = []
 let active = 0
-function reserve(write: boolean) {
+function reserve(write: boolean, linkedDeletion = false) {
   const now = Date.now()
   while (calls.length && calls[0]! <= now - 600_000) calls.shift()
   while (writes.length && writes[0]! <= now - 3_600_000) writes.shift()
-  if (active >= 2 || calls.length >= 60 || (write && writes.length >= 10))
+  while (linkedDeletions.length && linkedDeletions[0]! <= now - 3_600_000) linkedDeletions.shift()
+  if (
+    active >= 2 ||
+    (linkedDeletion ? linkedDeletions.length >= 60 : calls.length >= 60) ||
+    (write && !linkedDeletion && writes.length >= 10)
+  )
     throw new Error('Calendar request budget exceeded')
-  calls.push(now)
-  if (write) writes.push(now)
+  if (linkedDeletion) linkedDeletions.push(now)
+  else {
+    calls.push(now)
+    if (write) writes.push(now)
+  }
   active++
   return () => {
     active--
@@ -85,7 +94,23 @@ export async function createRoleChatCalendar(
   calendarId: string,
   writeAllowed: boolean,
   signal: AbortSignal,
-  requireListForCreate = false
+  options: {
+    requireListForCreate?: boolean
+    linkedEventId?: string
+    forumThreadId?: string
+    onForumCreatePending?: (event: {
+      id: string
+      summary: string
+      start: { date: string } | { dateTime: string }
+    }) => void
+    onForumEvent?: (
+      event: {
+        id: string
+        summary: string
+        start: { date: string } | { dateTime: string } | null
+      } | null
+    ) => void
+  } = {}
 ) {
   const config = await loadGoogleCalendarConfiguration()
   if (!config) return undefined
@@ -107,6 +132,15 @@ export async function createRoleChatCalendar(
         timeMax: { type: 'string', description: 'RFC3339 timestamp with offset, exclusive' }
       }
     ),
+    ...(options.linkedEventId && /^forum\d{17,20}$/.test(options.linkedEventId)
+      ? [
+          functionTool(
+            'role_calendar_get_linked',
+            'Read the calendar event already linked to this forum post by its verified ID. No arguments.',
+            {}
+          )
+        ]
+      : []),
     ...(writeAllowed
       ? [
           functionTool(
@@ -153,8 +187,14 @@ export async function createRoleChatCalendar(
   const listedRanges: { min: number; max: number }[] = []
   let incompleteList = false
 
-  async function request(url: string, method = 'GET', body?: unknown): Promise<unknown> {
-    const release = reserve(method !== 'GET')
+  async function request(
+    url: string,
+    method = 'GET',
+    body?: unknown,
+    allowMissing = false,
+    linkedDeletion = false
+  ): Promise<unknown> {
+    const release = reserve(method !== 'GET', linkedDeletion)
     try {
       const tokens = JSON.parse(await readFile(tokenPath, 'utf8')) as Record<string, unknown>
       const token = z.object({ refresh_token: z.string().min(1) }).parse(tokens[accountId])
@@ -206,7 +246,10 @@ export async function createRoleChatCalendar(
         ...(body ? { body: JSON.stringify(body) } : {}),
         signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)])
       })
-      if (!response.ok || Number(response.headers.get('content-length')) > MAX_BYTES) {
+      if (
+        (!response.ok && !(allowMissing && method === 'DELETE' && response.status === 404)) ||
+        Number(response.headers.get('content-length')) > MAX_BYTES
+      ) {
         await response.body?.cancel()
         throw new Error('Calendar API failed')
       }
@@ -252,11 +295,48 @@ export async function createRoleChatCalendar(
   })
   return {
     tools,
+    async createForumEvent(input: {
+      id: string
+      summary: string
+      start: { date: string }
+      end: { date: string }
+      description: string
+    }) {
+      const parsed = z
+        .object({
+          id: z.string().regex(/^forum\d{17,20}$/),
+          summary: fields.summary,
+          start: z.object({ date }).strict(),
+          end: z.object({ date }).strict(),
+          description: fields.description
+        })
+        .strict()
+        .parse(input)
+      const result = event.parse(await request(base, 'POST', parsed))
+      if (result.id !== parsed.id) throw new Error('Calendar returned a different event ID')
+      return project(result)
+    },
+    async deleteForumEvent(id: string): Promise<void> {
+      const validated = z
+        .string()
+        .regex(/^forum\d{17,20}$/)
+        .parse(id)
+      await request(`${base}/${validated}`, 'DELETE', undefined, true, true)
+    },
     async execute(name: string, raw: string): Promise<string> {
       if (!tools.some((tool) => tool.name === name) || ++count > 3 || raw.length > 6000)
         throw new Error('Invalid calendar tool call')
       try {
         const args: unknown = JSON.parse(raw)
+        if (name === 'role_calendar_get_linked') {
+          z.object({}).strict().parse(args)
+          const result = event.parse(
+            await request(`${base}/${encodeURIComponent(options.linkedEventId!)}`)
+          )
+          if (result.id !== options.linkedEventId) throw new Error('Linked event mismatch')
+          listed.add(result.id)
+          return JSON.stringify({ event: project(result), untrusted: true })
+        }
         if (name === 'role_calendar_list') {
           const input = z.object({ timeMin: dateTime, timeMax: dateTime }).strict().parse(args)
           const duration = Date.parse(input.timeMax) - Date.parse(input.timeMin)
@@ -300,11 +380,15 @@ export async function createRoleChatCalendar(
               Date.parse('dateTime' in input.start ? input.start.dateTime : input.start.date)
           )
             throw new Error('Invalid event times')
-          if (requireListForCreate) {
+          if (options.requireListForCreate) {
             const start = Date.parse(
               'dateTime' in input.start ? input.start.dateTime : input.start.date
             )
-            if (incompleteList || !listedRanges.some(({ min, max }) => min <= start && start < max))
+            if (
+              options.linkedEventId ||
+              incompleteList ||
+              !listedRanges.some(({ min, max }) => min <= start && start < max)
+            )
               throw new Error('List the event date before creating it')
             if (
               listedEvents.some(
@@ -319,26 +403,55 @@ export async function createRoleChatCalendar(
               })
           }
           changed = true
-          const result = event.parse(await request(base, 'POST', input))
-          return JSON.stringify({ event: project(result) })
+          const forumThreadId = options.forumThreadId
+            ? z
+                .string()
+                .regex(/^\d{17,20}$/)
+                .parse(options.forumThreadId)
+            : undefined
+          if (options.linkedEventId) throw new Error('This forum post already has a linked event')
+          if (forumThreadId)
+            options.onForumCreatePending?.({
+              id: `forum${forumThreadId}`,
+              summary: input.summary,
+              start: input.start
+            })
+          const result = event.parse(
+            await request(base, 'POST', {
+              ...input,
+              ...(forumThreadId ? { id: `forum${forumThreadId}` } : {})
+            })
+          )
+          if (forumThreadId && result.id !== `forum${forumThreadId}`)
+            throw new Error('Forum event ID mismatch')
+          const projected = project(result)
+          if (forumThreadId) options.onForumEvent?.(projected)
+          return JSON.stringify({ event: projected })
         }
         const input =
           name === 'role_calendar_delete'
             ? z.object({ id: eventId }).strict().parse(args)
             : z.object({ id: eventId, changes: change }).strict().parse(args)
         if (!listed.has(input.id)) throw new Error('List event before changing it')
+        if (
+          options.requireListForCreate &&
+          options.linkedEventId &&
+          input.id !== options.linkedEventId
+        )
+          throw new Error('Event is not linked to this forum post')
         const url = `${base}/${encodeURIComponent(input.id)}`
         if (name === 'role_calendar_delete') {
           changed = true
           await request(url, 'DELETE')
+          if (options.linkedEventId === input.id) options.onForumEvent?.(null)
           return JSON.stringify({ deleted: input.id })
         }
         const update = z.object({ id: eventId, changes: change }).strict().parse(args)
         if (!Object.keys(update.changes).length) throw new Error('No changes')
         changed = true
-        return JSON.stringify({
-          event: project(event.parse(await request(url, 'PATCH', update.changes)))
-        })
+        const projected = project(event.parse(await request(url, 'PATCH', update.changes)))
+        if (options.linkedEventId === input.id) options.onForumEvent?.(projected)
+        return JSON.stringify({ event: projected })
       } catch {
         return JSON.stringify({
           error:

@@ -31,6 +31,10 @@ import { commandJSON, dispatch, getCallback, makeSubcommands } from '../../suppo
 import { subcommand as list } from '../../../features/utilities/storage/list.js'
 import { savePersona, deletePersona } from '../../../features/conversation/personas.js'
 import { loadRelationship, relationshipScope } from '../../../features/conversation/relationship.js'
+import {
+  loadForumCalendarLink,
+  saveForumCalendarLink
+} from '../../../features/conversation/forum-calendar.js'
 
 const { createResponse, createClient } = vi.hoisted(() => ({
   createResponse: vi.fn(),
@@ -115,6 +119,132 @@ afterEach(() => {
 })
 
 describe('role mention chat', () => {
+  it('links @calc updates to the configured forum post and retains the exact event ID', async () => {
+    const forumId = '666666666666666666'
+    configure(GUILD, {
+      roleId: ROLE,
+      calendar: { accountId: 'work', forumChannelId: forumId }
+    })
+    saveForumCalendarLink({
+      guildId: GUILD,
+      forumId,
+      threadId: '777777777777777777',
+      eventId: 'forum777777777777777777',
+      accountId: 'work',
+      calendarId: 'primary',
+      summary: '학교 방문',
+      date: '2026-12-21',
+      status: 'active'
+    })
+    await createRoleChatHandler(generate)(
+      message({
+        content: `<@&${ROLE}>`,
+        channel: {
+          parentId: forumId,
+          name: '학교 방문',
+          fetchStarterMessage: vi.fn().mockResolvedValue({
+            channelId: '777777777777777777',
+            guildId: GUILD,
+            content: '방문 날짜 12/21'
+          })
+        }
+      })
+    )
+    const [input, options] = generate.mock.calls[0]!
+    expect(input).toContain('방문 날짜 12/21')
+    expect(input).toContain('"id":"forum777777777777777777"')
+    expect(options).toMatchObject({
+      calendarSyncRequested: true,
+      calendarOptions: {
+        requireListForCreate: true,
+        linkedEventId: 'forum777777777777777777',
+        forumThreadId: '777777777777777777'
+      }
+    })
+    const onForumEvent = (
+      options as { calendarOptions: { onForumEvent: (value: unknown) => void } }
+    ).calendarOptions.onForumEvent
+    onForumEvent({
+      id: 'forum777777777777777777',
+      summary: '학교 방문',
+      start: { date: '2026-12-22' }
+    })
+    expect(loadForumCalendarLink('777777777777777777')?.date).toBe('2026-12-22')
+    onForumEvent(null)
+    expect(loadForumCalendarLink('777777777777777777')).toBeUndefined()
+  })
+  it('lets @calc link an event after a date is added to a post that had no date', async () => {
+    const forumId = '666666666666666666'
+    configure(GUILD, {
+      roleId: ROLE,
+      calendar: { accountId: 'work', forumChannelId: forumId }
+    })
+    fetchHistory.mockResolvedValueOnce(
+      new Collection([
+        [
+          '1000000000000000001',
+          message({ id: '1000000000000000001', content: '방문 날짜는 12/21' })
+        ]
+      ])
+    )
+    await createRoleChatHandler(generate)(
+      message({ content: `<@&${ROLE}>`, channel: { parentId: forumId, name: '학교 방문' } })
+    )
+    const [input, options] = generate.mock.calls[0]!
+    expect(input).toContain('방문 날짜는 12/21')
+    expect(options).toMatchObject({
+      calendarSyncRequested: true,
+      calendarOptions: { forumThreadId: '777777777777777777' }
+    })
+    const callbacks = (
+      options as {
+        calendarOptions: {
+          onForumCreatePending: (value: unknown) => void
+          onForumEvent: (value: unknown) => void
+        }
+      }
+    ).calendarOptions
+    callbacks.onForumCreatePending({
+      id: 'forum777777777777777777',
+      summary: '학교 방문',
+      start: { date: '2026-12-21' }
+    })
+    expect(loadForumCalendarLink('777777777777777777')?.status).toBe('pending')
+    callbacks.onForumEvent({
+      id: 'forum777777777777777777',
+      summary: '학교 방문',
+      start: { date: '2026-12-21' }
+    })
+    expect(loadForumCalendarLink('777777777777777777')?.status).toBe('active')
+  })
+  it('does not create an orphan event after the linked forum account changes', async () => {
+    const forumId = '666666666666666666'
+    configure(GUILD, {
+      roleId: ROLE,
+      calendar: { accountId: 'work', forumChannelId: forumId }
+    })
+    saveForumCalendarLink({
+      guildId: GUILD,
+      forumId,
+      threadId: '777777777777777777',
+      eventId: 'forum777777777777777777',
+      accountId: 'old-account',
+      calendarId: 'primary',
+      summary: '학교 방문',
+      date: '2026-12-21',
+      status: 'active'
+    })
+    const request = message({
+      content: `<@&${ROLE}>`,
+      channel: { parentId: forumId, name: '학교 방문' }
+    })
+    await createRoleChatHandler(generate)(request)
+    expect(generate).not.toHaveBeenCalled()
+    expect(request.reply).toHaveBeenCalledWith({
+      content: expect.stringContaining('달력과 현재 설정이 달라'),
+      allowedMentions: { parse: [], repliedUser: false }
+    })
+  })
   it('uses a bare calendar role mention to sync the decided date from recent chat', async () => {
     configure(GUILD, { roleId: ROLE, calendar: { accountId: 'work' } })
     const history = [

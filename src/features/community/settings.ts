@@ -146,7 +146,13 @@ const communitySettingsFields = {
       calendar: z
         .object({
           accountId: z.string().regex(/^[a-z0-9_-]{1,64}$/),
-          calendarId: z.string().min(1).max(256).default('primary')
+          calendarId: z.string().min(1).max(256).default('primary'),
+          forumChannelId: z
+            .string()
+            .regex(/^\d{17,20}$/)
+            .nullable()
+            .default(null)
+            .describe('Only new posts in this forum are automatically linked to calendar events')
         })
         .strict()
         .nullable()

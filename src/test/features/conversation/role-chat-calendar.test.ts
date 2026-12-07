@@ -37,13 +37,9 @@ const range = JSON.stringify({
 })
 const token = () => json({ access_token: 'secret-access' })
 async function calendar(write = true, sync = false) {
-  return (await createRoleChatCalendar(
-    'work',
-    'primary',
-    write,
-    new AbortController().signal,
-    sync
-  ))!
+  return (await createRoleChatCalendar('work', 'primary', write, new AbortController().signal, {
+    requireListForCreate: sync
+  }))!
 }
 
 beforeEach(() => {
@@ -209,6 +205,101 @@ describe('public role-chat calendar', () => {
     )
     expect(JSON.parse(result)).toHaveProperty('error')
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('creates and deletes only the deterministic forum event ID', async () => {
+    const client = await calendar()
+    const input = {
+      id: 'forum888888888888888888',
+      summary: 'School visit',
+      start: { date: '2026-12-08' },
+      end: { date: '2026-12-09' },
+      description: 'Forum post'
+    }
+    fetchMock.mockResolvedValueOnce(token()).mockResolvedValueOnce(json(input))
+    await expect(client.createForumEvent(input)).resolves.toMatchObject({
+      id: input.id,
+      start: input.start
+    })
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toEqual(input)
+    fetchMock
+      .mockResolvedValueOnce(token())
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    await expect(client.deleteForumEvent(input.id)).resolves.toBeUndefined()
+    expect(fetchMock.mock.calls[3]![1].method).toBe('DELETE')
+    await expect(client.deleteForumEvent('unrelated')).rejects.toThrow()
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('gets the linked forum event by verified ID and permits only its update', async () => {
+    const client = (await createRoleChatCalendar(
+      'work',
+      'primary',
+      true,
+      new AbortController().signal,
+      { requireListForCreate: true, linkedEventId: 'forum888888888888888888' }
+    ))!
+    expect(client.tools.map((tool) => tool.name)).toContain('role_calendar_get_linked')
+    fetchMock
+      .mockResolvedValueOnce(token())
+      .mockResolvedValueOnce(json({ ...event, id: 'forum888888888888888888' }))
+    const result = JSON.parse(await client.execute('role_calendar_get_linked', '{}'))
+    expect(result.event.id).toBe('forum888888888888888888')
+    expect(
+      JSON.parse(await client.execute('role_calendar_delete', '{"id":"event_1"}'))
+    ).toHaveProperty('error')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('links a forum event created later with @calc using the post ID', async () => {
+    const pending = vi.fn()
+    const linked = vi.fn()
+    const client = (await createRoleChatCalendar(
+      'work',
+      'primary',
+      true,
+      new AbortController().signal,
+      {
+        requireListForCreate: true,
+        forumThreadId: '888888888888888888',
+        onForumCreatePending: pending,
+        onForumEvent: linked
+      }
+    ))!
+    fetchMock.mockResolvedValueOnce(token()).mockResolvedValueOnce(json({ items: [] }))
+    await client.execute('role_calendar_list', range)
+    fetchMock.mockResolvedValueOnce(token()).mockResolvedValueOnce(
+      json({
+        id: 'forum888888888888888888',
+        summary: 'School visit',
+        start: { date: '2026-12-08' },
+        end: { date: '2026-12-09' }
+      })
+    )
+    const result = JSON.parse(
+      await client.execute(
+        'role_calendar_create',
+        JSON.stringify({
+          summary: 'School visit',
+          start: { date: '2026-12-08' },
+          end: { date: '2026-12-09' },
+          description: '',
+          location: ''
+        })
+      )
+    )
+    expect(result.event.id).toBe('forum888888888888888888')
+    expect(pending).toHaveBeenCalledWith({
+      id: 'forum888888888888888888',
+      summary: 'School visit',
+      start: { date: '2026-12-08' }
+    })
+    expect(linked).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'forum888888888888888888'
+      })
+    )
+    expect(JSON.parse(fetchMock.mock.calls[3]![1].body).id).toBe('forum888888888888888888')
   })
 
   it('does not retry or leak provider errors on failure', async () => {
