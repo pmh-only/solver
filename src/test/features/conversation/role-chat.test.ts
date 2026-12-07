@@ -115,6 +115,26 @@ afterEach(() => {
 })
 
 describe('role mention chat', () => {
+  it('passes calendar intent from the current message, not prior channel history', async () => {
+    configure(GUILD, { roleId: ROLE, calendar: { accountId: 'work', calendarId: 'primary' } })
+    const handler = createRoleChatHandler(generate)
+    await handler(message({ content: `<@&${ROLE}> 내일 일정 추가해줘` }))
+    expect(generate.mock.calls[0]![1]).toMatchObject({
+      calendarRequested: true,
+      calendarWriteRequested: true
+    })
+    fetchHistory.mockResolvedValueOnce(
+      new Collection([
+        [
+          '1000000000000000001',
+          message({ id: '1000000000000000001', content: 'calendar delete event' })
+        ]
+      ])
+    )
+    await handler(message({ content: `<@&${ROLE}> 안녕` }))
+    expect(generate.mock.calls[1]![1]).not.toHaveProperty('calendarRequested')
+    expect(configure(GUILD, { roleId: ROLE }).roleChat?.calendar).toBeNull()
+  })
   it('applies a selected public persona only to the current request and strips its selector', async () => {
     configure()
     savePersona({ name: '우주_탐험가', prompt: '별에 빗대어 말해.' })

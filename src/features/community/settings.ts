@@ -143,6 +143,17 @@ const communitySettingsFields = {
         .describe(
           'Allow shared gpt@pmh.codes mail tools using the existing /a-managed Mail API key'
         ),
+      calendar: z
+        .object({
+          accountId: z.string().regex(/^[a-z0-9_-]{1,64}$/),
+          calendarId: z.string().min(1).max(256).default('primary')
+        })
+        .strict()
+        .nullable()
+        .default(null)
+        .describe(
+          'Public role-chat access to an existing /a-authenticated Google Calendar account; any channel user may read and change its events'
+        ),
       generateImages: z
         .boolean()
         .default(true)
