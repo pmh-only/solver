@@ -115,6 +115,36 @@ afterEach(() => {
 })
 
 describe('role mention chat', () => {
+  it('uses a bare calendar role mention to sync the decided date from recent chat', async () => {
+    configure(GUILD, { roleId: ROLE, calendar: { accountId: 'work' } })
+    const history = [
+      message({ id: '1000000000000000001', content: '12/21' }),
+      message({ id: '1000000000000000002', content: '못가요' })
+    ]
+    fetchHistory.mockResolvedValueOnce(new Collection(history.map((item) => [item.id, item])))
+    await createRoleChatHandler(generate)(
+      message({
+        content: `<@&${ROLE}>`,
+        channel: { name: '경북소프트웨어마이스터고등학교 방문' }
+      })
+    )
+    const [input, options] = generate.mock.calls[0]!
+    expect(input).toContain('"c":"12/21"')
+    expect(input).toContain('"c":"못가요"')
+    expect(input).toContain('"경북소프트웨어마이스터고등학교 방문"')
+    expect(input).toContain('달력 역할만 멘션해 최근 채널 대화를 달력에 반영')
+    expect(options).toMatchObject({
+      calendarRequested: true,
+      calendarWriteRequested: true,
+      calendarSyncRequested: true
+    })
+  })
+  it('does not sync on ordinary role chat when the calendar is configured', async () => {
+    configure(GUILD, { roleId: ROLE, calendar: { accountId: 'work' } })
+    await createRoleChatHandler(generate)(message({ content: `<@&${ROLE}> 안녕` }))
+    expect(generate.mock.calls[0]![1]).not.toHaveProperty('calendarSyncRequested')
+    expect(generate.mock.calls[0]![1]).not.toHaveProperty('calendarRequested')
+  })
   it('passes calendar intent from the current message, not prior channel history', async () => {
     configure(GUILD, { roleId: ROLE, calendar: { accountId: 'work', calendarId: 'primary' } })
     const handler = createRoleChatHandler(generate)

@@ -36,8 +36,14 @@ const range = JSON.stringify({
   timeMax: '2026-12-09T00:00:00Z'
 })
 const token = () => json({ access_token: 'secret-access' })
-async function calendar(write = true) {
-  return (await createRoleChatCalendar('work', 'primary', write, new AbortController().signal))!
+async function calendar(write = true, sync = false) {
+  return (await createRoleChatCalendar(
+    'work',
+    'primary',
+    write,
+    new AbortController().signal,
+    sync
+  ))!
 }
 
 beforeEach(() => {
@@ -139,6 +145,69 @@ describe('public role-chat calendar', () => {
     expect(
       JSON.parse(await client.execute('role_calendar_create', JSON.stringify(input)))
     ).toHaveProperty('error')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('requires a complete listing on the event date before a role-only sync creates it', async () => {
+    const client = await calendar(true, true)
+    const input = {
+      summary: 'School visit',
+      start: { date: '2026-12-08' },
+      end: { date: '2026-12-09' },
+      description: '',
+      location: ''
+    }
+    expect(
+      JSON.parse(await client.execute('role_calendar_create', JSON.stringify(input)))
+    ).toHaveProperty('error')
+    expect(fetchMock).not.toHaveBeenCalled()
+    fetchMock.mockResolvedValueOnce(token()).mockResolvedValueOnce(json({ items: [] }))
+    await client.execute('role_calendar_list', range)
+    fetchMock
+      .mockResolvedValueOnce(token())
+      .mockResolvedValueOnce(json({ ...input, id: 'visit_1' }))
+    expect(
+      JSON.parse(await client.execute('role_calendar_create', JSON.stringify(input))).event
+    ).toMatchObject({ id: 'visit_1', start: input.start })
+  })
+
+  it('does not create a duplicate when the event already exists on the selected date', async () => {
+    const client = await calendar(true, true)
+    const input = {
+      summary: 'School visit',
+      start: { date: '2026-12-08' },
+      end: { date: '2026-12-09' },
+      description: '',
+      location: ''
+    }
+    fetchMock
+      .mockResolvedValueOnce(token())
+      .mockResolvedValueOnce(json({ items: [{ ...input, id: 'visit_1' }] }))
+    await client.execute('role_calendar_list', range)
+    expect(
+      JSON.parse(await client.execute('role_calendar_create', JSON.stringify(input)))
+    ).toMatchObject({ alreadyExists: true })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not create from an incomplete event listing', async () => {
+    const client = await calendar(true, true)
+    fetchMock
+      .mockResolvedValueOnce(token())
+      .mockResolvedValueOnce(json({ items: [], nextPageToken: 'private-token' }))
+    const listing = await client.execute('role_calendar_list', range)
+    expect(listing).not.toContain('private-token')
+    const result = await client.execute(
+      'role_calendar_create',
+      JSON.stringify({
+        summary: 'School visit',
+        start: { date: '2026-12-08' },
+        end: { date: '2026-12-09' },
+        description: '',
+        location: ''
+      })
+    )
+    expect(JSON.parse(result)).toHaveProperty('error')
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
