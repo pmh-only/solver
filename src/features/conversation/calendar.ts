@@ -295,6 +295,51 @@ export async function createRoleChatCalendar(
   })
   return {
     tools,
+    async moveLinkedAllDayEvent(newDate: string): Promise<string | undefined> {
+      if (
+        !writeAllowed ||
+        !options.linkedEventId ||
+        !/^forum\d{17,20}$/.test(options.linkedEventId)
+      )
+        return undefined
+      const id = options.linkedEventId
+      const url = `${base}/${id}`
+      try {
+        const current = event.parse(await request(url))
+        if (current.id !== id || current.status === 'cancelled')
+          throw new Error('Linked event unavailable')
+        if (
+          !current.start ||
+          !current.end ||
+          !('date' in current.start) ||
+          !('date' in current.end)
+        )
+          return undefined
+        if (current.start.date === newDate) return `이미 ${newDate} 종일 일정으로 등록되어 있어요.`
+        const duration = Date.parse(current.end.date) - Date.parse(current.start.date)
+        if (duration <= 0) throw new Error('Invalid event duration')
+        const endDate = new Date(Date.parse(date.parse(newDate)) + duration)
+          .toISOString()
+          .slice(0, 10)
+        const updated = event.parse(
+          await request(url, 'PATCH', {
+            start: { date: newDate },
+            end: { date: endDate }
+          })
+        )
+        if (
+          updated.id !== id ||
+          !updated.start ||
+          !('date' in updated.start) ||
+          updated.start.date !== newDate
+        )
+          throw new Error('Calendar date update not verified')
+        options.onForumEvent?.(project(updated))
+        return `연결된 종일 일정을 ${newDate}로 변경했어요.`
+      } catch {
+        return '연결된 일정의 날짜 변경을 확인하지 못했어요. Google Calendar에서 일정을 확인해 주세요.'
+      }
+    },
     async createForumEvent(input: {
       id: string
       summary: string

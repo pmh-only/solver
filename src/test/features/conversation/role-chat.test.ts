@@ -133,9 +133,15 @@ describe('role mention chat', () => {
       accountId: 'work',
       calendarId: 'primary',
       summary: '학교 방문',
-      date: '2026-12-21',
+      date: '2027-01-01',
       status: 'active'
     })
+    const correction = message({
+      id: '1000000000000000099',
+      content: '1/2',
+      createdAt: new Date('2026-12-07T12:00:00Z')
+    })
+    fetchHistory.mockResolvedValueOnce(new Collection([[correction.id, correction]]))
     await createRoleChatHandler(generate)(
       message({
         content: `<@&${ROLE}>`,
@@ -145,16 +151,19 @@ describe('role mention chat', () => {
           fetchStarterMessage: vi.fn().mockResolvedValue({
             channelId: '777777777777777777',
             guildId: GUILD,
-            content: '방문 날짜 12/21'
+            id: '777777777777777777',
+            author: { id: USER },
+            content: '1/1'
           })
         }
       })
     )
     const [input, options] = generate.mock.calls[0]!
-    expect(input).toContain('방문 날짜 12/21')
+    expect(input).toContain('"1/1"')
     expect(input).toContain('"id":"forum777777777777777777"')
     expect(options).toMatchObject({
       calendarSyncRequested: true,
+      forumDateCorrection: '2027-01-02',
       calendarOptions: {
         requireListForCreate: true,
         linkedEventId: 'forum777777777777777777',

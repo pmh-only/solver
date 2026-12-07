@@ -92,6 +92,13 @@ export function forumPostDate(
   return [...found][0]
 }
 
+const dateOnlyPattern = new RegExp(`^(?:${datePattern.source})$`, 'u')
+
+export function forumDateCorrection(content: string, now: Date): string | undefined {
+  const text = content.trim()
+  return dateOnlyPattern.test(text) ? forumPostDate('', text, now) : undefined
+}
+
 function nextDay(date: string): string {
   return new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
 }

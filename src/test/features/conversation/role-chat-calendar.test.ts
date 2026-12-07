@@ -207,6 +207,40 @@ describe('public role-chat calendar', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('moves the existing linked all-day event to the corrected date without recreating it', async () => {
+    const id = 'forum888888888888888888'
+    const onForumEvent = vi.fn()
+    const client = (await createRoleChatCalendar(
+      'work',
+      'primary',
+      true,
+      new AbortController().signal,
+      {
+        linkedEventId: id,
+        onForumEvent
+      }
+    ))!
+    const current = {
+      id,
+      summary: 'Test일정',
+      start: { date: '2027-01-01' },
+      end: { date: '2027-01-02' }
+    }
+    const dates = { start: { date: '2027-01-02' }, end: { date: '2027-01-03' } }
+    fetchMock
+      .mockResolvedValueOnce(token())
+      .mockResolvedValueOnce(json(current))
+      .mockResolvedValueOnce(token())
+      .mockResolvedValueOnce(json({ ...current, ...dates }))
+    await expect(client.moveLinkedAllDayEvent('2027-01-02')).resolves.toContain('2027-01-02로 변경')
+    expect(fetchMock.mock.calls[3]![0]).toBe(
+      `https://www.googleapis.com/calendar/v3/calendars/primary/events/${id}`
+    )
+    expect(fetchMock.mock.calls[3]![1].method).toBe('PATCH')
+    expect(JSON.parse(fetchMock.mock.calls[3]![1].body)).toEqual(dates)
+    expect(onForumEvent).toHaveBeenCalledWith(expect.objectContaining({ id, ...dates }))
+  })
+
   it('creates and deletes only the deterministic forum event ID', async () => {
     const client = await calendar()
     const input = {
