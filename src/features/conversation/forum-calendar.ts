@@ -133,6 +133,7 @@ export function createForumCalendarHandlers(
     )
       return
     if (inFlight.has(thread.id)) return inFlight.get(thread.id)
+    const calendarRole = calendarSettings.roleId ? `<@&${calendarSettings.roleId}>` : '@calc'
     const work = (async () => {
       if (loadForumCalendarLink(thread.id)) return
       let starter
@@ -148,7 +149,7 @@ export function createForumCalendarHandlers(
         reportRuntimeIssue('forum-calendar-create', new Error('Forum post starter unavailable'))
         await announce(
           thread,
-          '첫 글을 읽을 수 없어 달력에 추가하지 못했어요. 글을 확인한 뒤 @calc를 호출해 주세요.'
+          `첫 글을 읽을 수 없어 달력에 추가하지 못했어요. 글을 확인한 뒤 ${calendarRole}를 호출해 주세요.`
         )
         return
       }
@@ -157,7 +158,7 @@ export function createForumCalendarHandlers(
       if (!date) {
         await announce(
           thread,
-          '글에서 일정 날짜를 확정할 수 없어 달력에는 추가하지 않았어요. 날짜를 적은 뒤 @calc를 호출해 주세요.'
+          `글에서 일정 날짜를 확정할 수 없어 달력에는 추가하지 않았어요. 날짜를 적은 뒤 ${calendarRole}를 호출해 주세요.`
         )
         return
       }
@@ -194,7 +195,7 @@ export function createForumCalendarHandlers(
         clearRuntimeIssue('forum-calendar-create')
         await announce(
           thread,
-          `${date} 종일 일정으로 달력에 추가했어요. 이 글에서 @calc를 호출하면 일정을 갱신할 수 있어요.`
+          `${date} 종일 일정으로 달력에 추가했어요. 이 글에서 ${calendarRole}를 호출하면 일정을 갱신할 수 있어요.`
         )
       } catch {
         // Keep the deterministic event ID for deletion even if the create outcome is uncertain.

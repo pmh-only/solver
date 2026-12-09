@@ -55,6 +55,7 @@ vi.mock('../../../integrations/openai/config.js', () => ({
 
 const GUILD = '333333333333333333'
 const ROLE = '444444444444444444'
+const CALENDAR_ROLE = '444444444444444445'
 const USER = '555555555555555555'
 const BOT = '999999999999999999'
 const OVERRIDE_ROLE = '666666666666666666'
@@ -123,7 +124,7 @@ describe('role mention chat', () => {
     const forumId = '666666666666666666'
     configure(GUILD, {
       roleId: ROLE,
-      calendar: { accountId: 'work', forumChannelId: forumId }
+      calendar: { accountId: 'work', forumChannelId: forumId, roleId: CALENDAR_ROLE }
     })
     saveForumCalendarLink({
       guildId: GUILD,
@@ -141,7 +142,7 @@ describe('role mention chat', () => {
       content: '1/2',
       createdAt: new Date('2026-12-07T12:00:00Z')
     })
-    const previousCall = message({ id: '1000000000000000099', content: `<@&${ROLE}>` })
+    const previousCall = message({ id: '1000000000000000099', content: `<@&${CALENDAR_ROLE}>` })
     fetchHistory.mockResolvedValueOnce(
       new Collection([
         [correction.id, correction],
@@ -150,7 +151,7 @@ describe('role mention chat', () => {
     )
     await createRoleChatHandler(generate)(
       message({
-        content: `<@&${ROLE}>`,
+        content: `<@&${CALENDAR_ROLE}>`,
         channel: {
           parentId: forumId,
           name: '학교 방문',
@@ -192,7 +193,7 @@ describe('role mention chat', () => {
     const forumId = '666666666666666666'
     configure(GUILD, {
       roleId: ROLE,
-      calendar: { accountId: 'work', forumChannelId: forumId }
+      calendar: { accountId: 'work', forumChannelId: forumId, roleId: CALENDAR_ROLE }
     })
     fetchHistory.mockResolvedValueOnce(
       new Collection([
@@ -203,7 +204,10 @@ describe('role mention chat', () => {
       ])
     )
     await createRoleChatHandler(generate)(
-      message({ content: `<@&${ROLE}>`, channel: { parentId: forumId, name: '학교 방문' } })
+      message({
+        content: `<@&${CALENDAR_ROLE}>`,
+        channel: { parentId: forumId, name: '학교 방문' }
+      })
     )
     const [input, options] = generate.mock.calls[0]!
     expect(input).toContain('방문 날짜는 12/21')
@@ -236,7 +240,7 @@ describe('role mention chat', () => {
     const forumId = '666666666666666666'
     configure(GUILD, {
       roleId: ROLE,
-      calendar: { accountId: 'work', forumChannelId: forumId }
+      calendar: { accountId: 'work', forumChannelId: forumId, roleId: CALENDAR_ROLE }
     })
     saveForumCalendarLink({
       guildId: GUILD,
@@ -250,7 +254,7 @@ describe('role mention chat', () => {
       status: 'active'
     })
     const request = message({
-      content: `<@&${ROLE}>`,
+      content: `<@&${CALENDAR_ROLE}>`,
       channel: { parentId: forumId, name: '학교 방문' }
     })
     await createRoleChatHandler(generate)(request)
@@ -261,7 +265,7 @@ describe('role mention chat', () => {
     })
   })
   it('uses a bare calendar role mention to sync the decided date from recent chat', async () => {
-    configure(GUILD, { roleId: ROLE, calendar: { accountId: 'work' } })
+    configure(GUILD, { roleId: ROLE, calendar: { accountId: 'work', roleId: CALENDAR_ROLE } })
     const history = [
       message({ id: '1000000000000000001', content: '12/21' }),
       message({ id: '1000000000000000002', content: '못가요' })
@@ -269,7 +273,7 @@ describe('role mention chat', () => {
     fetchHistory.mockResolvedValueOnce(new Collection(history.map((item) => [item.id, item])))
     await createRoleChatHandler(generate)(
       message({
-        content: `<@&${ROLE}>`,
+        content: `<@&${CALENDAR_ROLE}>`,
         channel: { name: '경북소프트웨어마이스터고등학교 방문' }
       })
     )
@@ -284,16 +288,24 @@ describe('role mention chat', () => {
       calendarSyncRequested: true
     })
   })
-  it('does not sync on ordinary role chat when the calendar is configured', async () => {
-    configure(GUILD, { roleId: ROLE, calendar: { accountId: 'work' } })
-    await createRoleChatHandler(generate)(message({ content: `<@&${ROLE}> 안녕` }))
-    expect(generate.mock.calls[0]![1]).not.toHaveProperty('calendarSyncRequested')
-    expect(generate.mock.calls[0]![1]).not.toHaveProperty('calendarRequested')
-  })
+  it.each([undefined, ROLE, CALENDAR_ROLE])(
+    'keeps ordinary role chat separate with calendar role ID %s',
+    async (calendarRoleId) => {
+      configure(GUILD, { roleId: ROLE, calendar: { accountId: 'work', roleId: calendarRoleId } })
+      const handler = createRoleChatHandler(generate)
+      await handler(message({ content: `<@&${ROLE}>` }))
+      await handler(message({ content: `<@&${ROLE}> 내일 일정 추가해줘` }))
+      expect(generate.mock.calls[0]![0]).toContain('자연스럽게 대화에 참여')
+      for (const [, options] of generate.mock.calls) {
+        expect(options).not.toHaveProperty('calendarSyncRequested')
+        expect(options).not.toHaveProperty('calendarRequested')
+      }
+    }
+  )
   it('passes calendar intent from the current message, not prior channel history', async () => {
-    configure(GUILD, { roleId: ROLE, calendar: { accountId: 'work', calendarId: 'primary' } })
+    configure(GUILD, { roleId: ROLE, calendar: { accountId: 'work', roleId: CALENDAR_ROLE } })
     const handler = createRoleChatHandler(generate)
-    await handler(message({ content: `<@&${ROLE}> 내일 일정 추가해줘` }))
+    await handler(message({ content: `<@&${CALENDAR_ROLE}> 내일 일정 추가해줘` }))
     expect(generate.mock.calls[0]![1]).toMatchObject({
       calendarRequested: true,
       calendarWriteRequested: true

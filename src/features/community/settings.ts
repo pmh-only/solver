@@ -147,6 +147,12 @@ const communitySettingsFields = {
         .object({
           accountId: z.string().regex(/^[a-z0-9_-]{1,64}$/),
           calendarId: z.string().min(1).max(256).default('primary'),
+          roleId: z
+            .string()
+            .regex(/^\d{17,20}$/)
+            .nullable()
+            .default(null)
+            .describe('Discord calendar role ID, distinct from the ordinary roleChat.roleId'),
           forumChannelId: z
             .string()
             .regex(/^\d{17,20}$/)

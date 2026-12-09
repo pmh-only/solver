@@ -124,7 +124,12 @@ function messageContext(
   }
 }
 
-async function buildRoleChatInput(message: Message, prompt: string, settings: ChatSettings) {
+async function buildRoleChatInput(
+  message: Message,
+  prompt: string,
+  settings: ChatSettings,
+  calendarMentioned: boolean
+) {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const timeout = new Promise<never>((_, reject) => {
@@ -183,6 +188,7 @@ async function buildRoleChatInput(message: Message, prompt: string, settings: Ch
         ? message.channel.name.slice(0, 100)
         : null
     const forumThread =
+      calendarMentioned &&
       settings.calendar?.forumChannelId &&
       'parentId' in message.channel &&
       message.channel.parentId === settings.calendar.forumChannelId &&
@@ -194,7 +200,7 @@ async function buildRoleChatInput(message: Message, prompt: string, settings: Ch
         const starter = await Promise.race([message.channel.fetchStarterMessage(), timeout])
         if (starter?.channelId === message.channelId && starter.guildId === message.guildId) {
           forumStarter = starter.content.slice(0, 4000)
-          const mention = roleChatMention(settings.roleId)
+          const mention = roleChatMention(settings.calendar?.roleId ?? settings.roleId)
           const latest = recent
             .slice()
             .reverse()
@@ -508,18 +514,23 @@ export function createRoleChatHandler(generate = generateRoleChatReply, random =
       return // Corrupt configuration must never enable public paid requests.
     }
     if (!settings) return
-    const mention = roleChatMention(settings.roleId)
-    const mentioned = mention.test(message.content)
-    mention.lastIndex = 0
+    const chatContent = message.content.replace(roleChatMention(settings.roleId), '')
+    const chatMentioned = chatContent !== message.content
+    const calendarRoleId = settings.calendar?.roleId
+    const calendarContent =
+      calendarRoleId && calendarRoleId !== settings.roleId
+        ? chatContent.replace(roleChatMention(calendarRoleId), '')
+        : chatContent
+    const calendarMentioned = calendarContent !== chatContent
+    const mentioned = chatMentioned || calendarMentioned
     const imagePrompt =
       settings.readImages && collectRoleChatImages([message], 1).length
         ? '첨부한 이미지를 살펴보고 내용을 설명해 주세요.'
         : ''
-    const bareMention = mentioned && !message.content.replace(mention, '').trim() && !imagePrompt
-    mention.lastIndex = 0
-    const calendarSyncRequested = bareMention && !!settings.calendar
+    const text = calendarContent.trim()
+    const calendarSyncRequested = calendarMentioned && !text && !imagePrompt
     let prompt =
-      message.content.replace(mention, '').trim() ||
+      text ||
       imagePrompt ||
       (mentioned
         ? calendarSyncRequested
@@ -563,6 +574,7 @@ export function createRoleChatHandler(generate = generateRoleChatReply, random =
     if (
       settings.calendar &&
       'parentId' in message.channel &&
+      calendarMentioned &&
       (calendarSyncRequested || roleChatCalendarIntent(prompt).read)
     ) {
       const existing = loadForumCalendarLink(message.channelId)
@@ -675,15 +687,18 @@ export function createRoleChatHandler(generate = generateRoleChatReply, random =
       let content: string
       let releaseImage: (() => void) | undefined
       try {
-        const input = await buildRoleChatInput(message, prompt, settings)
+        const input = await buildRoleChatInput(message, prompt, settings, calendarMentioned)
         const generateImage =
           settings.generateImages && requestsRoleChatImage(prompt, !!input.images.length)
         const mailIntent = roleChatMailIntent(prompt)
-        const calendarIntent = roleChatCalendarIntent(prompt)
+        const calendarIntent = roleChatCalendarIntent(calendarMentioned ? prompt : '')
         const calendarSettings = settings.calendar
         const forumId = calendarSettings?.forumChannelId
         const inCalendarForum =
-          !!forumId && 'parentId' in message.channel && message.channel.parentId === forumId
+          calendarMentioned &&
+          !!forumId &&
+          'parentId' in message.channel &&
+          message.channel.parentId === forumId
         const forumLink = inCalendarForum ? loadForumCalendarLink(message.channelId) : undefined
         const linked =
           forumLink?.guildId === message.guildId &&
