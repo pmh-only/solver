@@ -119,7 +119,7 @@ afterEach(() => {
 })
 
 describe('role mention chat', () => {
-  it('links @calc updates to the configured forum post and retains the exact event ID', async () => {
+  it('applies a forum date correction on repeated @calc calls and retains the exact event ID', async () => {
     const forumId = '666666666666666666'
     configure(GUILD, {
       roleId: ROLE,
@@ -137,11 +137,17 @@ describe('role mention chat', () => {
       status: 'active'
     })
     const correction = message({
-      id: '1000000000000000099',
+      id: '1000000000000000098',
       content: '1/2',
       createdAt: new Date('2026-12-07T12:00:00Z')
     })
-    fetchHistory.mockResolvedValueOnce(new Collection([[correction.id, correction]]))
+    const previousCall = message({ id: '1000000000000000099', content: `<@&${ROLE}>` })
+    fetchHistory.mockResolvedValueOnce(
+      new Collection([
+        [correction.id, correction],
+        [previousCall.id, previousCall]
+      ])
+    )
     await createRoleChatHandler(generate)(
       message({
         content: `<@&${ROLE}>`,

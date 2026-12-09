@@ -68,6 +68,11 @@ const CONTEXT_REPLY_PROMPT =
 const CALENDAR_CONTEXT_PROMPT =
   '달력 역할만 멘션해 최근 채널 대화를 달력에 반영해 달라고 요청했습니다. 최근 대화에서 실제로 확정된 일정을 찾아 해당 날짜로 달력을 조회한 뒤, 없으면 만들고 기존 일정이 바뀌거나 취소됐으면 수정하거나 삭제해 주세요. 날짜·일정이 불분명하면 변경하지 말고 질문해 주세요. 참석자가 못 간다는 말만으로 확정된 날짜를 바꾸거나 일정을 취소하지 마세요. 변경할 내용이 없다면 간단히 알려 주세요.'
 
+function roleChatMention(roleId: string): RegExp {
+  // Also accept the literal <&@id> spelling, alongside Discord's actual <@&id> mention.
+  return new RegExp(`<(?:@&|&@)${roleId}>`, 'g')
+}
+
 function boundedReply(content: string) {
   return content.length > 2000 ? `${content.slice(0, 1999)}…` : content
 }
@@ -189,10 +194,17 @@ async function buildRoleChatInput(message: Message, prompt: string, settings: Ch
         const starter = await Promise.race([message.channel.fetchStarterMessage(), timeout])
         if (starter?.channelId === message.channelId && starter.guildId === message.guildId) {
           forumStarter = starter.content.slice(0, 4000)
+          const mention = roleChatMention(settings.roleId)
           const latest = recent
             .slice()
             .reverse()
-            .find((item) => !item.author.bot && !item.webhookId && !item.system)
+            .find(
+              (item) =>
+                !item.author.bot &&
+                !item.webhookId &&
+                !item.system &&
+                item.content.replace(mention, '').trim()
+            )
           if (
             starter.author?.id === message.author.id &&
             latest?.author.id === message.author.id &&
@@ -496,8 +508,7 @@ export function createRoleChatHandler(generate = generateRoleChatReply, random =
       return // Corrupt configuration must never enable public paid requests.
     }
     if (!settings) return
-    // Also accept the literal <&@id> spelling, alongside Discord's actual <@&id> mention.
-    const mention = new RegExp(`<(?:@&|&@)${settings.roleId}>`, 'g')
+    const mention = roleChatMention(settings.roleId)
     const mentioned = mention.test(message.content)
     mention.lastIndex = 0
     const imagePrompt =
