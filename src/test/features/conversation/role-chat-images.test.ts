@@ -28,16 +28,16 @@ describe('bounded role-chat image selection', () => {
       const reserve = createRoleChatImageBudget()
       const first = reserve('guild/user1')
       const second = reserve('guild/user2')
-      expect(() => reserve('guild/user3')).toThrow('budget')
+      expect(() => reserve('guild/user3')).toThrow('동시에 처리할 수 있는 이미지 요청(2개)')
       first()
       first()
       const third = reserve('guild/user3')
-      expect(() => reserve('guild/user4')).toThrow('budget')
+      expect(() => reserve('guild/user4')).toThrow('동시에 처리할 수 있는 이미지 요청(2개)')
       second()
       third()
-      expect(() => reserve('guild/user1')).toThrow('budget')
+      expect(() => reserve('guild/user1')).toThrow('사용자당 1분에 한 번')
       for (let i = 3; i < 20; i++) reserve(`guild/extra${i}`)()
-      expect(() => reserve('guild/last')).toThrow('budget')
+      expect(() => reserve('guild/last')).toThrow('시간당 이미지 요청 한도(20회)')
       clock.mockReturnValue(4_600_000)
       reserve('guild/user1')()
     } finally {
@@ -45,8 +45,8 @@ describe('bounded role-chat image selection', () => {
     }
   })
   it('rejects oversized generated images before decoding', () => {
-    expect(() => decodeRoleChatImage('A'.repeat(14 * 1024 * 1024))).toThrow('Invalid')
-    expect(() => decodeRoleChatImage(null)).toThrow('Invalid')
+    expect(() => decodeRoleChatImage('A'.repeat(14 * 1024 * 1024))).toThrow('크기 제한(10 MiB)')
+    expect(() => decodeRoleChatImage(null)).toThrow('이미지 데이터가 비어 있습니다')
   })
   it.each(['고양이 그려줘', '사진 생성해줘', '이미지 만들어줘', 'create an image', 'draw a cat'])(
     'recognizes image creation requests: %s',

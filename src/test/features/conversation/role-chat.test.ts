@@ -2041,7 +2041,9 @@ describe('streaming Markdown replies', () => {
 
   it('sends a separate delivery notice if Discord refuses to edit the streamed reply', async () => {
     configure()
-    const edit = vi.fn().mockRejectedValue(new Error('secret-token'))
+    const edit = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('secret-token'), { status: 403 }))
     const reply = vi.fn().mockResolvedValueOnce({ edit }).mockResolvedValueOnce(undefined)
     const input = message({ reply })
     createResponse.mockImplementationOnce(async () =>
@@ -2055,7 +2057,9 @@ describe('streaming Markdown replies', () => {
     expect(reply).toHaveBeenCalledTimes(2)
     expect(reply).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        content: expect.stringContaining('Discord에서 기존 답변 메시지를 수정하지 못했습니다.')
+        content: expect.stringContaining(
+          'Discord에서 기존 답변 메시지를 수정하지 못했습니다. Discord의 접근 또는 작업 권한이 부족합니다. (HTTP 403)'
+        )
       })
     )
     expect(JSON.stringify(reply.mock.calls)).not.toContain('secret-token')

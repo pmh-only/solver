@@ -26,24 +26,18 @@ export function requestsRoleChatImage(prompt: string, hasImages: boolean): boole
 }
 
 export function decodeRoleChatImage(result: string | null): Buffer {
-  if (
-    !result ||
-    result.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 ||
-    result.length % 4 !== 0 ||
-    !/^[A-Za-z0-9+/]*={0,2}$/.test(result)
-  )
-    throw new RoleChatFailure(
-      '생성된 이미지 데이터가 비어 있거나 형식 또는 크기 제한에 맞지 않습니다.'
-    )
+  if (!result) throw new RoleChatFailure('생성된 이미지 데이터가 비어 있습니다.')
+  if (result.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4)
+    throw new RoleChatFailure('생성된 이미지 크기 제한(10 MiB)을 초과했습니다.')
+  if (result.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(result))
+    throw new RoleChatFailure('생성된 이미지 인코딩이 올바르지 않습니다.')
   const bytes = Buffer.from(result, 'base64')
-  if (
-    bytes.toString('base64') !== result ||
-    bytes.length > MAX_IMAGE_BYTES ||
-    !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-  )
-    throw new RoleChatFailure(
-      '생성된 이미지가 올바른 PNG 파일이 아니거나 크기 제한을 초과했습니다.'
-    )
+  if (bytes.length > MAX_IMAGE_BYTES)
+    throw new RoleChatFailure('생성된 이미지 크기 제한(10 MiB)을 초과했습니다.')
+  if (bytes.toString('base64') !== result)
+    throw new RoleChatFailure('생성된 이미지 인코딩이 올바르지 않습니다.')
+  if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])))
+    throw new RoleChatFailure('생성된 이미지가 올바른 PNG 파일이 아닙니다.')
   return bytes
 }
 
