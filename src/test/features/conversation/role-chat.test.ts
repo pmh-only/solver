@@ -10,6 +10,7 @@ import {
   PermissionsBitField,
   type ClientUser
 } from 'discord.js'
+import { APIConnectionTimeoutError } from 'openai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createRoleChatHandler,
@@ -40,7 +41,8 @@ const { createResponse, createClient } = vi.hoisted(() => ({
   createResponse: vi.fn(),
   createClient: vi.fn()
 }))
-vi.mock('openai', () => ({
+vi.mock('openai', async (original) => ({
+  ...(await original<typeof import('openai')>()),
   default: class {
     constructor(options: unknown) {
       createClient(options)
@@ -1240,7 +1242,7 @@ describe('role chat typing indicators', () => {
     const failure = handler(
       message({ reply: vi.fn().mockRejectedValue(new Error('deleted message')) })
     )
-    await expect(failure).rejects.toThrow('deleted message')
+    await expect(failure).rejects.toThrow('Discord에 답변 메시지를 보내지 못했습니다.')
     expect(vi.getTimerCount()).toBe(0)
     await handler(message({ author: { id: ROLE, bot: false } }))
     expect(generate).toHaveBeenCalledTimes(2)
@@ -1946,7 +1948,7 @@ describe('streaming Markdown replies', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('replaces partial text with a safe error when the stream fails', async () => {
+  it('replaces partial text with a safe, stage-specific error when the stream fails', async () => {
     configure()
     const edit = vi.fn().mockResolvedValue(undefined)
     const input = message({ reply: vi.fn().mockResolvedValue({ edit }) })
@@ -1959,11 +1961,104 @@ describe('streaming Markdown replies', () => {
     await createRoleChatHandler()(input)
     expect(input.reply).toHaveBeenCalledTimes(1)
     expect(edit).toHaveBeenCalledWith({
-      content: expect.stringContaining('지금은'),
+      content: expect.stringContaining('응답 스트림을 읽는 중 연결 또는 데이터 형식 오류'),
       allowedMentions: { parse: [], repliedUser: false }
     })
     expect(JSON.stringify(edit.mock.calls)).not.toContain('secret-token')
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each([
+    [
+      {
+        type: 'response.incomplete',
+        response: { incomplete_details: { reason: 'max_output_tokens' } }
+      },
+      '출력 토큰 한도(1,024개)'
+    ],
+    [
+      {
+        type: 'response.incomplete',
+        response: { incomplete_details: { reason: 'content_filter' } }
+      },
+      '콘텐츠 필터'
+    ],
+    [
+      { type: 'response.failed', response: { error: { code: 'failed_to_download_image' } } },
+      '입력 이미지를 다운로드하지 못함'
+    ],
+    [{ type: 'error', code: 'server_error' }, '모델 서비스 내부 오류'],
+    [{ type: 'error', code: 'secret-token' }, '표시할 수 있는 세부 사유가 없습니다.'],
+    [undefined, '완료 신호를 받기 전에']
+  ])('reports why a streamed answer stopped (%j)', async (event, reason) => {
+    configure()
+    const edit = vi.fn().mockResolvedValue(undefined)
+    const input = message({ reply: vi.fn().mockResolvedValue({ edit }) })
+    createResponse.mockImplementationOnce(async () =>
+      (async function* () {
+        yield { type: 'response.output_text.delta', delta: 'partial' }
+        if (event) yield { ...event, message: 'secret-token' }
+      })()
+    )
+    await createRoleChatHandler()(input)
+    expect(input.reply).toHaveBeenCalledTimes(1)
+    expect(edit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ content: expect.stringContaining(reason) })
+    )
+    expect(JSON.stringify(edit.mock.calls)).not.toContain('secret-token')
+  })
+
+  it('reports a deadline when an aborted stream ends silently after partial output', async () => {
+    configure()
+    const controller = new AbortController()
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(controller.signal)
+    const edit = vi.fn().mockResolvedValue(undefined)
+    const input = message({ reply: vi.fn().mockResolvedValue({ edit }) })
+    createResponse.mockImplementationOnce(async () =>
+      (async function* () {
+        yield { type: 'response.output_text.delta', delta: 'partial' }
+        controller.abort()
+      })()
+    )
+    await createRoleChatHandler()(input)
+    expect(edit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ content: expect.stringContaining('제한 시간(30초)') })
+    )
+  })
+
+  it('reports HTTP errors without exposing provider text', async () => {
+    configure()
+    const input = message()
+    createResponse.mockRejectedValueOnce(Object.assign(new Error('secret-token'), { status: 429 }))
+    await createRoleChatHandler()(input)
+    expect(input.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining('요청 또는 사용량 한도에 도달했습니다. (HTTP 429)')
+      })
+    )
+    expect(JSON.stringify(vi.mocked(input.reply).mock.calls)).not.toContain('secret-token')
+  })
+
+  it('sends a separate delivery notice if Discord refuses to edit the streamed reply', async () => {
+    configure()
+    const edit = vi.fn().mockRejectedValue(new Error('secret-token'))
+    const reply = vi.fn().mockResolvedValueOnce({ edit }).mockResolvedValueOnce(undefined)
+    const input = message({ reply })
+    createResponse.mockImplementationOnce(async () =>
+      (async function* () {
+        yield { type: 'response.output_text.delta', delta: 'partial' }
+        yield { type: 'response.output_text.delta', delta: ' answer' }
+        yield { type: 'response.completed', response: { status: 'completed' } }
+      })()
+    )
+    await createRoleChatHandler()(input)
+    expect(reply).toHaveBeenCalledTimes(2)
+    expect(reply).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining('Discord에서 기존 답변 메시지를 수정하지 못했습니다.')
+      })
+    )
+    expect(JSON.stringify(reply.mock.calls)).not.toContain('secret-token')
   })
 
   it('bounds streamed text and final text to the Discord limit', async () => {
@@ -2890,8 +2985,10 @@ describe('plain Markdown text generation', () => {
     await expect(generateRoleChatReply('hi', configure().roleChat!)).rejects.toThrow()
   })
   it('propagates service timeout without retrying', async () => {
-    createResponse.mockRejectedValueOnce(new Error('timeout'))
-    await expect(generateRoleChatReply('hi', configure().roleChat!)).rejects.toThrow('timeout')
+    createResponse.mockRejectedValueOnce(new APIConnectionTimeoutError())
+    await expect(generateRoleChatReply('hi', configure().roleChat!)).rejects.toThrow(
+      '제한 시간(30초)'
+    )
     expect(createResponse).toHaveBeenCalledTimes(1)
   })
   it.each([

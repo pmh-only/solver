@@ -1,4 +1,5 @@
 import type { Attachment, Message } from 'discord.js'
+import { RoleChatFailure } from './role-chat-error.js'
 
 export interface RoleChatImage {
   url: string
@@ -31,14 +32,18 @@ export function decodeRoleChatImage(result: string | null): Buffer {
     result.length % 4 !== 0 ||
     !/^[A-Za-z0-9+/]*={0,2}$/.test(result)
   )
-    throw new Error('Invalid generated image')
+    throw new RoleChatFailure(
+      '생성된 이미지 데이터가 비어 있거나 형식 또는 크기 제한에 맞지 않습니다.'
+    )
   const bytes = Buffer.from(result, 'base64')
   if (
     bytes.toString('base64') !== result ||
     bytes.length > MAX_IMAGE_BYTES ||
     !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
   )
-    throw new Error('Invalid generated PNG')
+    throw new RoleChatFailure(
+      '생성된 이미지가 올바른 PNG 파일이 아니거나 크기 제한을 초과했습니다.'
+    )
   return bytes
 }
 
@@ -49,12 +54,14 @@ export function createRoleChatImageBudget() {
   return (scope: string): (() => void) => {
     const now = Date.now()
     while (recent.length && recent[0]!.at <= now - 3_600_000) recent.shift()
-    if (
-      pending >= 2 ||
-      recent.length >= 20 ||
-      recent.some((item) => item.scope === scope && item.at > now - 60_000)
-    )
-      throw new Error('Image request budget exceeded')
+    if (pending >= 2)
+      throw new RoleChatFailure('동시에 처리할 수 있는 이미지 요청(2개)이 이미 진행 중입니다.')
+    if (recent.length >= 20)
+      throw new RoleChatFailure('봇의 시간당 이미지 요청 한도(20회)에 도달했습니다.')
+    if (recent.some((item) => item.scope === scope && item.at > now - 60_000))
+      throw new RoleChatFailure(
+        '같은 서버에서 이미지 생성이나 편집은 사용자당 1분에 한 번 가능합니다.'
+      )
     recent.push({ scope, at: now })
     pending++
     let released = false
