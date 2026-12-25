@@ -11,6 +11,7 @@ import { clearRuntimeIssue, reportRuntimeIssue } from '../../../shared/runtime/h
 import { consumeStoredRateLimit, getStoredValue } from '../../../shared/storage/kv-store.js'
 import { fetchCommunityBytes } from '../commands/http.js'
 import { HTML_HOSTING_KEY, loadHtmlHosting } from './settings.js'
+import { shortenPublicHtml } from './shortener.js'
 import { createHtmlStorage, uploadPublicHtml } from './storage.js'
 
 const DISCORD_CDN_HOSTS = ['cdn.discordapp.com', 'media.discordapp.net']
@@ -55,7 +56,8 @@ async function publishAttachments(message: Message<true>, files: Attachment[]): 
           .digest('hex')
           .slice(0, 32)
         const url = await uploadPublicHtml(client, settings, id, html)
-        results.push(`<${url}>`)
+        if (getStoredValue(HTML_HOSTING_KEY) !== revision || !isPublicChannel(message)) return
+        results.push(`<${await shortenPublicHtml(settings.shortener, id, url)}>`)
       } catch {
         failed = true
         results.push('HTML을 게시하지 못했어요.')

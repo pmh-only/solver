@@ -44,6 +44,10 @@ const settings = {
   accessKeyId: 'bot-account',
   secretAccessKey: 'not-a-real-password'
 }
+const shortener = {
+  mcpUrl: 'http://go-service.go.svc.cluster.local:8081/mcp',
+  publicBaseUrl: 'https://pmh.example.test'
+}
 const attachment = {
   id: '888888888888888888',
   filename: 'example.HTML',
@@ -55,6 +59,50 @@ const publicHeaders = {
   'content-type': 'text/html; charset=utf-8',
   'content-disposition': 'inline',
   'content-security-policy': "sandbox allow-scripts; frame-ancestors 'none'"
+}
+
+type GoToolCall = { name: string; arguments: Record<string, unknown> }
+
+function mockGo(callTool: (call: GoToolCall) => object) {
+  fetchMock.mockImplementation(async (input, init) => {
+    if (String(input) !== shortener.mcpUrl) {
+      return init?.method === 'HEAD'
+        ? new Response(null, { headers: publicHeaders })
+        : new Response(html)
+    }
+    if (init?.method === 'GET') return new Response(null, { status: 405 })
+
+    const request = JSON.parse(String(init?.body))
+    if (request.method === 'notifications/initialized') return new Response(null, { status: 202 })
+    const result =
+      request.method === 'initialize'
+        ? {
+            protocolVersion: request.params.protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: 'gourl', version: '1' }
+          }
+        : callTool(request.params)
+    return Response.json({ jsonrpc: '2.0', id: request.id, result })
+  })
+}
+
+function goRedirect(code: unknown, target: unknown) {
+  return {
+    content: [],
+    structuredContent: {
+      url: {
+        code,
+        long_url: target,
+        public_enabled: true,
+        redirect_type: 'redirect',
+        has_password: false,
+        expires_at: '',
+        max_uses: 0,
+        short_url: `${shortener.publicBaseUrl}/${code}`,
+        alias_url: ''
+      }
+    }
+  }
 }
 
 function configureChannel(
@@ -222,12 +270,13 @@ describe('community HTML upload', () => {
       }
     }
   ])('does not announce an inaccessible or unsafe inline URL', async (init) => {
-    saveHtmlHosting(settings)
+    saveHtmlHosting({ ...settings, shortener })
     fetchMock
       .mockResolvedValueOnce(new Response(html))
       .mockResolvedValueOnce(new Response(null, init))
     const calls = await postHtml()
     expect(calls[0]?.body).toMatchObject({ content: 'HTML 1: HTML을 게시하지 못했어요.' })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('recovers a duplicate upload by checking the existing object', async () => {
@@ -239,6 +288,88 @@ describe('community HTML upload', () => {
     expect(calls[0]?.body).toMatchObject({
       content: expect.stringContaining(`${settings.publicBaseUrl}/community-html/`)
     })
+  })
+
+  it('replies with the go link after verifying the original public URL', async () => {
+    saveHtmlHosting({ ...settings, shortener })
+    const go = vi.fn(({ arguments: args }: GoToolCall) => goRedirect(args.custom_code, args.url))
+    mockGo(go)
+
+    const calls = await postHtml()
+    const key = send.mock.calls[0]?.[0].input.Key as string
+    const original = `${settings.publicBaseUrl}/${key}`
+    const code = `html-${key.split('/')[1]?.slice(0, 18)}`
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      original,
+      expect.objectContaining({ method: 'HEAD' })
+    )
+    expect(go).toHaveBeenCalledExactlyOnceWith({
+      name: 'create_url',
+      arguments: {
+        url: original,
+        custom_code: code,
+        public_enabled: true,
+        internal_enabled: false,
+        redirect_type: 'redirect',
+        description: 'Discord community HTML upload'
+      }
+    })
+    expect(calls[0]?.body).toMatchObject({
+      content: `HTML 1: <${shortener.publicBaseUrl}/${code}>`
+    })
+  })
+
+  it.each([true, false])(
+    'only reuses an existing go code if it matches the upload (%s)',
+    async (matches) => {
+      saveHtmlHosting({ ...settings, shortener })
+      let original: unknown
+      const go = vi.fn(({ name, arguments: args }: GoToolCall) => {
+        if (name === 'create_url') {
+          original = args.url
+          return { isError: true, content: [{ type: 'text', text: 'alias is already taken' }] }
+        }
+        return goRedirect(args.code, matches ? original : `${settings.publicBaseUrl}/other.html`)
+      })
+      mockGo(go)
+
+      const calls = await postHtml()
+      expect(go).toHaveBeenCalledTimes(2)
+      const code = go.mock.calls[0]?.[0].arguments.custom_code
+      expect(go).toHaveBeenLastCalledWith({ name: 'get_url', arguments: { code } })
+      const expected = matches ? `${shortener.publicBaseUrl}/${code}` : original
+      expect(calls[0]?.body).toMatchObject({ content: `HTML 1: <${expected}>` })
+    }
+  )
+
+  it('falls back to the verified RustFS URL when the go response exceeds the limit', async () => {
+    saveHtmlHosting({ ...settings, shortener })
+    fetchMock
+      .mockResolvedValueOnce(new Response(html))
+      .mockResolvedValueOnce(new Response(null, { headers: publicHeaders }))
+      .mockResolvedValueOnce(Response.json('x'.repeat(33 * 1024)))
+
+    const calls = await postHtml()
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      new URL(shortener.mcpUrl),
+      expect.objectContaining({ redirect: 'error', signal: expect.any(AbortSignal) })
+    )
+    const key = send.mock.calls[0]?.[0].input.Key
+    expect(calls[0]?.body).toMatchObject({ content: `HTML 1: <${settings.publicBaseUrl}/${key}>` })
+  })
+
+  it('does not announce a short URL outside the configured public base', async () => {
+    saveHtmlHosting({ ...settings, shortener })
+    mockGo(({ arguments: args }) => {
+      const redirect = goRedirect(args.custom_code, args.url)
+      redirect.structuredContent.url.short_url = `https://unexpected.example/${args.custom_code}`
+      return redirect
+    })
+    const calls = await postHtml()
+    const key = send.mock.calls[0]?.[0].input.Key
+    expect(calls[0]?.body).toMatchObject({ content: `HTML 1: <${settings.publicBaseUrl}/${key}>` })
   })
 })
 
@@ -297,5 +428,19 @@ describe('/a HTML hosting configuration', () => {
     expect(JSON.stringify(getEdit(calls))).toContain('정책 설정에 실패')
     expect(JSON.stringify(calls)).not.toContain(settings.secretAccessKey)
     expect(loadHtmlHosting()?.settings).toEqual(settings)
+  })
+
+  it('configures and removes the go integration without re-entering RustFS credentials', async () => {
+    saveHtmlHosting(settings)
+    const enabled = await dispatch(
+      agentCommandJSON(`/html-hosting shortener ${JSON.stringify(shortener)}`),
+      makeSubcommands()
+    )
+    expect(JSON.stringify(getCallback(enabled))).toContain('go 짧은 링크')
+    expect(loadHtmlHosting()?.settings).toEqual({ ...settings, shortener })
+    const off = await dispatch(agentCommandJSON('/html-hosting shortener off'), makeSubcommands())
+    expect(JSON.stringify(getCallback(off))).toContain('RustFS 주소')
+    expect(loadHtmlHosting()?.settings).toEqual(settings)
+    expect(send).not.toHaveBeenCalled()
   })
 })

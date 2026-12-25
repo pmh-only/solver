@@ -96,6 +96,12 @@ rule is missing. The rule allows anonymous `s3:GetObject` for that prefix only.
 Raw objects are served as downloads; the lab public hostname opens them inline
 with a browser sandbox. The bot checks each unsigned URL before sharing it.
 
+To reply with go short links in lab, set
+`/a prompt:/html-hosting shortener {"mcpUrl":"http://go-service.go.svc.cluster.local:8081/mcp","publicBaseUrl":"https://pmh.codes"}`.
+The bot registers only verified public HTML URLs with go and replies with the
+RustFS URL if go is unavailable. Use `/a prompt:/html-hosting shortener off`
+to return to direct links for new uploads.
+
 ## Safety differences from upstream
 
 - Private by default. Anonymous invocation and invite generation have no public option;
