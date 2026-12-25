@@ -86,7 +86,7 @@ Administrators can check the setting with `/a prompt:/html-hosting` or disable
 new uploads with `/a prompt:/html-hosting off`. To configure it, pass a JSON
 object after `/html-hosting` with `endpoint`, `publicBaseUrl` (the public HTTPS
 URL of the bucket), `bucket`, `accessKeyId`, and `secretAccessKey`. `region`
-defaults to `us-east-1`. For lab, use `https://s3.pmh.codes`, the `discord-html`
+defaults to `us-east-1`. For lab, use `https://s3.pmh.codes`, the `discordtest`
 bucket, and `https://discord-html.s3.pmh.codes` as the public base. The command
 is private, stores credentials encrypted, and does not send them to the agent.
 
