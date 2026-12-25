@@ -21,6 +21,7 @@
   "license": "MIT",
   "packageManager": "pnpm@10.33.0",
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1197.0",
     "@cocal/google-calendar-mcp": "2.6.2",
     "@discordjs/voice": "0.19.2",
     "@duckdb/node-api": "2.0.0-r.1",

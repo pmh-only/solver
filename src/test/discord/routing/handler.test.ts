@@ -30,6 +30,7 @@ describe('/a error handling', () => {
     return {
       user: { id: '666666666666666666' },
       commandName: 'a',
+      options: { getString: () => 'example prompt' },
       deferred: false,
       replied: false,
       editReply: vi.fn(),

@@ -21,6 +21,7 @@ import {
 } from '../../agent/index.js'
 import { isFileconvModalId } from '../../features/media/convert/command.js'
 import { isAdminUser } from '../../shared/security/authorization.js'
+import { handleHtmlHostingConfiguration } from '../../features/community/html-hosting/configuration.js'
 
 function hasPublicSourceMessage(interaction: Interaction): boolean {
   if (interaction.isMessageComponent())
@@ -84,6 +85,7 @@ export function createHandler(
       }
       if (!interaction.isChatInputCommand()) return
       if (interaction.commandName === AGENT_COMMAND_NAME) {
+        if (await handleHtmlHostingConfiguration(interaction)) return
         if (isAgentMcpRuntimeInitializing()) {
           await interaction.reply({
             embeds: [],

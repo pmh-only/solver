@@ -1,0 +1,301 @@
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  GetBucketPolicyCommand,
+  PutBucketPolicyCommand,
+  PutObjectCommand
+} from '@aws-sdk/client-s3'
+import { ChannelType, MessageFlags, PermissionFlagsBits, type Client, type Guild } from 'discord.js'
+import {
+  HTML_HOSTING_KEY,
+  loadHtmlHosting,
+  saveHtmlHosting
+} from '../../../features/community/html-hosting/settings.js'
+import { getStoredValue } from '../../../shared/storage/kv-store.js'
+import {
+  agentCommandJSON,
+  dispatch,
+  dispatchMessage,
+  getCallback,
+  getEdit,
+  makeSubcommands
+} from '../../support/e2e.js'
+import { isolateStoredValues } from '../../support/kv-store.js'
+
+const { send } = vi.hoisted(() => ({ send: vi.fn() }))
+vi.mock('@aws-sdk/client-s3', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@aws-sdk/client-s3')>()),
+  S3Client: class {
+    send = send
+    destroy() {}
+  }
+}))
+
+const guildId = '333333333333333333'
+const channelId = '777777777777777777'
+const threadId = '444444444444444444'
+const messageId = '1000000000000000001'
+const html = '<!doctype html><title>Example</title>'
+const settings = {
+  endpoint: 'https://s3.example.test',
+  publicBaseUrl: 'https://discord-html.s3.example.test',
+  bucket: 'discord-html',
+  region: 'us-east-1',
+  accessKeyId: 'bot-account',
+  secretAccessKey: 'not-a-real-password'
+}
+const attachment = {
+  id: '888888888888888888',
+  filename: 'example.HTML',
+  size: Buffer.byteLength(html),
+  url: 'https://cdn.discordapp.com/attachments/777777777777777777/888888888888888888/example.HTML?hm=discord-signature'
+}
+const fetchMock = vi.fn<typeof fetch>()
+const publicHeaders = {
+  'content-type': 'text/html; charset=utf-8',
+  'content-disposition': 'inline',
+  'content-security-policy': "sandbox allow-scripts; frame-ancestors 'none'"
+}
+
+function configureChannel(
+  client: Client,
+  options: { restricted?: boolean; privateThread?: boolean }
+) {
+  const guild = (client.guilds as unknown as { _add(data: unknown): Guild })._add({
+    id: guildId,
+    name: 'Community',
+    owner_id: '999999999999999999',
+    roles: [
+      { id: guildId, name: '@everyone', permissions: String(PermissionFlagsBits.ViewChannel) }
+    ]
+  })
+  const channels = client.channels as unknown as { _add(data: unknown, guild: Guild): unknown }
+  channels._add(
+    {
+      id: channelId,
+      guild_id: guildId,
+      type: ChannelType.GuildText,
+      name: 'general',
+      permission_overwrites: options.restricted
+        ? [{ id: guildId, type: 0, allow: '0', deny: String(PermissionFlagsBits.ViewChannel) }]
+        : []
+    },
+    guild
+  )
+  if (options.privateThread) {
+    channels._add(
+      {
+        id: threadId,
+        guild_id: guildId,
+        type: ChannelType.PrivateThread,
+        name: 'private',
+        parent_id: channelId,
+        thread_metadata: { archived: false, auto_archive_duration: 60, locked: false }
+      },
+      guild
+    )
+  }
+}
+
+function postHtml(
+  overrides: Record<string, unknown> = {},
+  options: { restricted?: boolean; privateThread?: boolean } = {}
+) {
+  const channel = options.privateThread ? threadId : channelId
+  return dispatchMessage(
+    {
+      id: messageId,
+      type: 0,
+      channel_id: channel,
+      guild_id: guildId,
+      content: '',
+      author: { id: '555555555555555555', username: 'member', discriminator: '0', avatar: null },
+      mentions: [],
+      mention_roles: [],
+      attachments: [attachment],
+      embeds: [],
+      timestamp: '2026-12-25T00:00:00.000Z',
+      ...overrides
+    },
+    {
+      configureClient: (client) => configureChannel(client, options),
+      postResult: () => ({ id: '1000000000000000002', channel_id: channel, content: '' })
+    }
+  )
+}
+
+beforeEach(() => {
+  isolateStoredValues(join(process.cwd(), '.tmp', 'community-html-hosting.test.sqlite'))
+  send.mockReset().mockResolvedValue({})
+  fetchMock
+    .mockReset()
+    .mockImplementation(async (_url, init) =>
+      init?.method === 'HEAD'
+        ? new Response(null, { headers: publicHeaders })
+        : new Response(html, { headers: { 'content-type': 'application/octet-stream' } })
+    )
+  vi.stubGlobal('fetch', fetchMock)
+})
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('community HTML upload', () => {
+  it('uploads only HTML attachments and replies with verified, unsigned RustFS URLs', async () => {
+    saveHtmlHosting(settings)
+    const calls = await postHtml({
+      attachments: [
+        attachment,
+        { ...attachment, id: '888888888888888889', filename: 'other.htm' },
+        { ...attachment, id: '888888888888888890', filename: 'skip.png' }
+      ]
+    })
+    expect(send).toHaveBeenCalledTimes(2)
+    const urls = send.mock.calls.map(([command]) => {
+      expect(command).toBeInstanceOf(PutObjectCommand)
+      expect(command.input).toMatchObject({
+        Bucket: settings.bucket,
+        Body: Buffer.from(html),
+        ContentType: 'text/html',
+        ContentDisposition: 'attachment',
+        IfNoneMatch: '*'
+      })
+      expect(command.input.Key).toMatch(/^community-html\/[a-f0-9]{32}\.html$/)
+      return `${settings.publicBaseUrl}/${command.input.Key}`
+    })
+    expect(urls[0]).not.toBe(urls[1])
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      new URL(attachment.url),
+      expect.objectContaining({ redirect: 'error', signal: expect.any(AbortSignal) })
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(2, urls[0], {
+      method: 'HEAD',
+      redirect: 'error',
+      signal: expect.any(AbortSignal)
+    })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.body).toMatchObject({
+      content: `HTML 1: <${urls[0]}>\nHTML 2: <${urls[1]}>`,
+      message_reference: { message_id: messageId },
+      flags: MessageFlags.SuppressEmbeds,
+      allowed_mentions: { parse: [], replied_user: false },
+      enforce_nonce: true
+    })
+  })
+
+  it('ignores unconfigured, non-HTML, private, bot, webhook and DM uploads', async () => {
+    expect(await postHtml()).toEqual([])
+    saveHtmlHosting(settings)
+    expect(await postHtml({ attachments: [{ ...attachment, filename: 'file.txt' }] })).toEqual([])
+    expect(await postHtml({}, { restricted: true })).toEqual([])
+    expect(await postHtml({}, { privateThread: true })).toEqual([])
+    expect(
+      await postHtml({ author: { id: '987654321012345678', username: 'bot', bot: true } })
+    ).toEqual([])
+    expect(await postHtml({ webhook_id: '987654321012345678' })).toEqual([])
+    expect(await postHtml({ guild_id: undefined, channel_id: '111111111111111111' })).toEqual([])
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('rejects oversized, off-CDN and truncated inputs before upload', async () => {
+    saveHtmlHosting(settings)
+    const response = await postHtml({
+      attachments: [
+        { ...attachment, size: 1024 * 1024 + 1 },
+        { ...attachment, id: '888888888888888889', url: 'https://elsewhere.test/file.html' },
+        { ...attachment, id: '888888888888888890', size: attachment.size + 1 }
+      ]
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(send).not.toHaveBeenCalled()
+    expect(JSON.stringify(response)).toContain('게시하지 못했어요')
+  })
+
+  it.each([
+    { status: 403 },
+    {
+      headers: {
+        ...publicHeaders,
+        'content-security-policy': 'sandbox allow-same-origin allow-scripts'
+      }
+    }
+  ])('does not announce an inaccessible or unsafe inline URL', async (init) => {
+    saveHtmlHosting(settings)
+    fetchMock
+      .mockResolvedValueOnce(new Response(html))
+      .mockResolvedValueOnce(new Response(null, init))
+    const calls = await postHtml()
+    expect(calls[0]?.body).toMatchObject({ content: 'HTML 1: HTML을 게시하지 못했어요.' })
+  })
+
+  it('recovers a duplicate upload by checking the existing object', async () => {
+    saveHtmlHosting(settings)
+    send.mockRejectedValueOnce(
+      Object.assign(new Error('Already present'), { name: 'PreconditionFailed' })
+    )
+    const calls = await postHtml()
+    expect(calls[0]?.body).toMatchObject({
+      content: expect.stringContaining(`${settings.publicBaseUrl}/community-html/`)
+    })
+  })
+})
+
+describe('/a HTML hosting configuration', () => {
+  it('updates only HTML read permissions and keeps credentials out of replies and session state', async () => {
+    const previous = {
+      Sid: 'Keep',
+      Effect: 'Deny',
+      Principal: '*',
+      Action: 's3:GetObject',
+      Resource: 'arn:aws:s3:::discord-html/private/*'
+    }
+    send.mockResolvedValueOnce({
+      Policy: JSON.stringify({ Version: '2012-10-17', Statement: previous })
+    })
+    const calls = await dispatch(
+      agentCommandJSON(`/html-hosting ${JSON.stringify(settings)}`),
+      makeSubcommands()
+    )
+    expect(getCallback(calls)).toMatchObject({ type: 5, data: { flags: MessageFlags.Ephemeral } })
+    expect(JSON.stringify(getEdit(calls))).toContain('인증 없는 읽기 권한')
+    expect(JSON.stringify(calls)).not.toContain(settings.secretAccessKey)
+    expect(send.mock.calls[0]?.[0]).toBeInstanceOf(GetBucketPolicyCommand)
+    const put = send.mock.calls[1]?.[0]
+    expect(put).toBeInstanceOf(PutBucketPolicyCommand)
+    expect(JSON.parse(put.input.Policy).Statement).toEqual([
+      previous,
+      {
+        Sid: 'SolverCommunityHtmlRead',
+        Effect: 'Allow',
+        Principal: { AWS: ['*'] },
+        Action: ['s3:GetObject'],
+        Resource: ['arn:aws:s3:::discord-html/community-html/*']
+      }
+    ])
+    expect(loadHtmlHosting()?.settings).toEqual(settings)
+    expect(getStoredValue(HTML_HOSTING_KEY)).not.toContain(settings.secretAccessKey)
+
+    const off = await dispatch(agentCommandJSON('/html-hosting off'), makeSubcommands())
+    expect(JSON.stringify(getCallback(off))).toContain('중지했어요')
+    expect(loadHtmlHosting()).toBeNull()
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the last working settings when permissions cannot be applied', async () => {
+    saveHtmlHosting(settings)
+    send
+      .mockRejectedValueOnce(Object.assign(new Error('No policy'), { name: 'NoSuchBucketPolicy' }))
+      .mockRejectedValueOnce(new Error(`Denied: ${settings.secretAccessKey}`))
+    const calls = await dispatch(
+      agentCommandJSON(
+        `/html-hosting ${JSON.stringify({ ...settings, bucket: 'another-bucket' })}`
+      ),
+      makeSubcommands()
+    )
+    expect(JSON.stringify(getEdit(calls))).toContain('정책 설정에 실패')
+    expect(JSON.stringify(calls)).not.toContain(settings.secretAccessKey)
+    expect(loadHtmlHosting()?.settings).toEqual(settings)
+  })
+})

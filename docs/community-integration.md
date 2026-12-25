@@ -75,6 +75,27 @@ duration; disabling the feature or changing its permitted channel blocks further
 Discord still requires the bot's permissions and role hierarchy to permit each action.
 Secondary role colors additionally depend on Discord's server feature availability.
 
+## Public HTML attachments
+
+When configured, a new human message in a channel visible to `@everyone` can
+publish its `.html` and `.htm` attachments, up to 1 MiB each. The bot replies in
+the same channel with unsigned public links. Private threads and restricted
+channels are excluded. Deleting the Discord message does not unpublish a file.
+
+Administrators can check the setting with `/a prompt:/html-hosting` or disable
+new uploads with `/a prompt:/html-hosting off`. To configure it, pass a JSON
+object after `/html-hosting` with `endpoint`, `publicBaseUrl` (the public HTTPS
+URL of the bucket), `bucket`, `accessKeyId`, and `secretAccessKey`. `region`
+defaults to `us-east-1`. For lab, use `https://s3.pmh.codes`, the `discord-html`
+bucket, and `https://discord-html.s3.pmh.codes` as the public base. The command
+is private, stores credentials encrypted, and does not send them to the agent.
+
+Use credentials that can put objects under `community-html/` and read the
+bucket policy. Applying the policy also requires permission to update it if the
+rule is missing. The rule allows anonymous `s3:GetObject` for that prefix only.
+Raw objects are served as downloads; the lab public hostname opens them inline
+with a browser sandbox. The bot checks each unsigned URL before sharing it.
+
 ## Safety differences from upstream
 
 - Private by default. Anonymous invocation and invite generation have no public option;
