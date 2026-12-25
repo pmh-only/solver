@@ -373,6 +373,86 @@ describe('community HTML upload', () => {
   })
 })
 
+describe('community HTML code blocks', () => {
+  it('uploads the fenced HTML as UTF-8 and replies with the go link without downloading anything', async () => {
+    saveHtmlHosting({ ...settings, shortener })
+    const go = vi.fn(({ arguments: args }: GoToolCall) => goRedirect(args.custom_code, args.url))
+    mockGo(go)
+
+    const snippet = '  <h1>안녕하세요</h1>\r\n  <p>내용</p>'
+    const calls = await postHtml({
+      attachments: [],
+      content: `페이지예요:\r\n\`\`\`HTML\r\n${snippet}\r\n\`\`\``
+    })
+
+    expect(send).toHaveBeenCalledTimes(1)
+    const command = send.mock.calls[0]?.[0]
+    expect(command).toBeInstanceOf(PutObjectCommand)
+    expect(command.input).toMatchObject({
+      Bucket: settings.bucket,
+      Body: Buffer.from(snippet),
+      ContentType: 'text/html; charset=utf-8',
+      ContentDisposition: 'attachment',
+      IfNoneMatch: '*'
+    })
+    const target = `${settings.publicBaseUrl}/${command.input.Key}`
+    const code = go.mock.calls[0]?.[0].arguments.custom_code
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      target,
+      expect.objectContaining({ method: 'HEAD' })
+    )
+    expect(go).toHaveBeenCalledTimes(1)
+    expect(go.mock.calls[0]?.[0].arguments.url).toBe(target)
+    expect(calls[0]?.body).toMatchObject({
+      content: `HTML 1: <${shortener.publicBaseUrl}/${code}>`
+    })
+  })
+
+  it('can publish an attachment, an unlabelled HTML fragment, and a longer fenced block together', async () => {
+    saveHtmlHosting(settings)
+    const snippet = '<pre>Use ``` as a delimiter</pre>'
+    await postHtml({
+      content: `\`\`\`<p>Fragment</p>\`\`\`\n\`\`\`\`htm\n${snippet}\`\`\`\``
+    })
+
+    const inputs = send.mock.calls.map(([command]) => command.input)
+    expect(inputs.map((input) => input.Body)).toEqual([
+      Buffer.from(html),
+      Buffer.from('<p>Fragment</p>'),
+      Buffer.from(snippet)
+    ])
+    expect(new Set(inputs.map((input) => input.Key)).size).toBe(3)
+  })
+
+  it.each([
+    'Outside a fence: <html></html>',
+    '```text\n<html></html>\n```',
+    '````md\n```html\n<p>Example</p>\n```\n````',
+    '```\nJust text\n```',
+    '```html\n<p>Unclosed</p>',
+    '```html\n   \n```'
+  ])('ignores code that is not a complete HTML block', async (content) => {
+    saveHtmlHosting(settings)
+    expect(await postHtml({ attachments: [], content })).toEqual([])
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('does not publish HTML code blocks with hosting disabled or outside a public guild channel', async () => {
+    const message = { attachments: [], content: '```html\n<p>Private</p>\n```' }
+    expect(await postHtml(message)).toEqual([])
+    saveHtmlHosting(settings)
+    expect(await postHtml(message, { restricted: true })).toEqual([])
+    expect(await postHtml(message, { privateThread: true })).toEqual([])
+    expect(
+      await postHtml({ ...message, guild_id: undefined, channel_id: '111111111111111111' })
+    ).toEqual([])
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+})
+
 describe('/a HTML hosting configuration', () => {
   it('updates only HTML read permissions and keeps credentials out of replies and session state', async () => {
     const previous = {

@@ -69,7 +69,8 @@ export async function uploadPublicHtml(
   client: S3Client,
   settings: HtmlHostingSettings,
   id: string,
-  html: Buffer
+  html: Buffer,
+  contentType = 'text/html'
 ): Promise<string> {
   const key = `${COMMUNITY_HTML_PREFIX}${id}.html`
   try {
@@ -78,7 +79,7 @@ export async function uploadPublicHtml(
         Bucket: settings.bucket,
         Key: key,
         Body: html,
-        ContentType: 'text/html',
+        ContentType: contentType,
         // The dedicated public gateway can serve inline with CSP. Other S3 URLs download.
         ContentDisposition: 'attachment',
         IfNoneMatch: '*'

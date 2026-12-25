@@ -4,7 +4,6 @@ import {
   MessageFlags,
   MessageType,
   PermissionFlagsBits,
-  type Attachment,
   type Message
 } from 'discord.js'
 import { clearRuntimeIssue, reportRuntimeIssue } from '../../../shared/runtime/health.js'
@@ -12,6 +11,7 @@ import { consumeStoredRateLimit, getStoredValue } from '../../../shared/storage/
 import { fetchCommunityBytes } from '../commands/http.js'
 import { HTML_HOSTING_KEY, loadHtmlHosting } from './settings.js'
 import { shortenPublicHtml } from './shortener.js'
+import { collectHtmlSources, type HtmlSource } from './sources.js'
 import { createHtmlStorage, uploadPublicHtml } from './storage.js'
 
 const DISCORD_CDN_HOSTS = ['cdn.discordapp.com', 'media.discordapp.net']
@@ -28,7 +28,7 @@ function isPublicChannel(message: Message<true>): boolean {
   )
 }
 
-async function publishAttachments(message: Message<true>, files: Attachment[]): Promise<void> {
+async function publishHtml(message: Message<true>, sources: HtmlSource[]): Promise<void> {
   const hosting = loadHtmlHosting()
   if (!hosting || !isPublicChannel(message)) return
   const { settings, revision } = hosting
@@ -37,9 +37,9 @@ async function publishAttachments(message: Message<true>, files: Attachment[]): 
   const results: string[] = []
   let failed = false
   try {
-    for (const file of files) {
+    for (const source of sources) {
       if (getStoredValue(HTML_HOSTING_KEY) !== revision || !isPublicChannel(message)) return
-      if (!Number.isSafeInteger(file.size) || file.size < 1 || file.size > MAX_HTML_BYTES) {
+      if (!Number.isSafeInteger(source.size) || source.size < 1 || source.size > MAX_HTML_BYTES) {
         results.push('파일 크기는 1바이트~1 MiB여야 해요.')
         continue
       }
@@ -48,14 +48,23 @@ async function publishAttachments(message: Message<true>, files: Attachment[]): 
         break
       }
       try {
-        const html = await fetchCommunityBytes(file.url, MAX_HTML_BYTES, DISCORD_CDN_HOSTS)
-        if (html.length !== file.size) throw new Error('Incomplete Discord download')
+        const attachment = 'url' in source
+        const html = attachment
+          ? await fetchCommunityBytes(source.url, MAX_HTML_BYTES, DISCORD_CDN_HOSTS)
+          : Buffer.from(source.content)
+        if (html.length !== source.size) throw new Error('Incomplete Discord HTML')
         if (getStoredValue(HTML_HOSTING_KEY) !== revision || !isPublicChannel(message)) return
         const id = createHash('sha256')
-          .update(`${message.id}:${file.id}`)
+          .update(`${message.id}:${source.id}`)
           .digest('hex')
           .slice(0, 32)
-        const url = await uploadPublicHtml(client, settings, id, html)
+        const url = await uploadPublicHtml(
+          client,
+          settings,
+          id,
+          html,
+          attachment ? undefined : 'text/html; charset=utf-8'
+        )
         if (getStoredValue(HTML_HOSTING_KEY) !== revision || !isPublicChannel(message)) return
         results.push(`<${await shortenPublicHtml(settings.shortener, id, url)}>`)
       } catch {
@@ -95,15 +104,15 @@ export function createHtmlHostingHandler() {
   const jobs = new Map<string, Promise<void>>()
   return async (message: Message): Promise<void> => {
     if (
-      !message.attachments?.size ||
+      (!message.attachments?.size && !message.content?.includes('```')) ||
       !message.inGuild() ||
       message.author.bot ||
       message.webhookId ||
       ![MessageType.Default, MessageType.Reply].includes(message.type)
     )
       return
-    const files = message.attachments.filter((file) => /\.html?$/i.test(file.name)).first(10)
-    if (!files.length) return
+    const sources = collectHtmlSources(message)
+    if (!sources.length) return
 
     const existing = jobs.get(message.id)
     if (existing) return existing
@@ -111,7 +120,7 @@ export function createHtmlHostingHandler() {
       reportRuntimeIssue(ISSUE, new Error('Too many concurrent Discord HTML uploads'))
       return
     }
-    const job = publishAttachments(message, files)
+    const job = publishHtml(message, sources)
       .catch(() => reportRuntimeIssue(ISSUE, new Error('HTML publishing or Discord reply failed')))
       .finally(() => jobs.delete(message.id))
     jobs.set(message.id, job)

@@ -75,12 +75,15 @@ duration; disabling the feature or changing its permitted channel blocks further
 Discord still requires the bot's permissions and role hierarchy to permit each action.
 Secondary role colors additionally depend on Discord's server feature availability.
 
-## Public HTML attachments
+## Public HTML uploads
 
 When configured, a new human message in a channel visible to `@everyone` can
-publish its `.html` and `.htm` attachments, up to 1 MiB each. The bot replies in
-the same channel with unsigned public links. Private threads and restricted
-channels are excluded. Deleting the Discord message does not unpublish a file.
+publish its `.html` and `.htm` attachments or HTML code blocks. Use an `html`
+fence for snippets; an unlabelled fence also works when it starts with
+recognizable HTML markup. The bot replies in the same channel with unsigned
+public links, up to 10 uploads per message and 1 MiB per upload. Private threads
+and restricted channels are excluded. Deleting the Discord message does not
+unpublish its HTML.
 
 Administrators can check the setting with `/a prompt:/html-hosting` or disable
 new uploads with `/a prompt:/html-hosting off`. To configure it, pass a JSON
