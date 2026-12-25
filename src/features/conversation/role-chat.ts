@@ -374,7 +374,6 @@ export async function generateRoleChatReply(
   let input: string | ResponseInput = images.length
     ? [{ role: 'user', content: inputContent }]
     : prompt
-  let webSearches = 0
   let mailCalls = 0
   let tokenTotal = 0
   let completeUsage = true
@@ -425,17 +424,9 @@ export async function generateRoleChatReply(
             : [])
         ].join('\n'),
         input,
-        tools: tools.filter((tool) => tool.type !== 'web_search' || webSearches < 2),
+        tools,
         tool_choice: tools.length && round < 2 ? 'auto' : 'none',
-        ...(tools.length
-          ? {
-              max_tool_calls: generateImage
-                ? 1
-                : settings.webSearch && webSearches < 2
-                  ? 2 - webSearches
-                  : 2
-            }
-          : {}),
+        ...(generateImage || mail || calendar ? { max_tool_calls: generateImage ? 1 : 2 } : {}),
         max_output_tokens: settings.maxOutputTokens,
         store: false,
         ...(mail || calendar
@@ -517,8 +508,6 @@ export async function generateRoleChatReply(
       if (signal.aborted) throw roleChatTimeout(timeout)
       throw new RoleChatFailure('완료 신호를 받기 전에 모델 서비스의 응답 스트림이 끊겼습니다.')
     }
-    webSearches += output.filter((item) => item.type === 'web_search_call').length
-    if (webSearches > 2) throw new RoleChatFailure('웹 검색 호출 한도(2회)를 초과했습니다.')
     const calls = output.filter((item) => item.type === 'function_call')
     if (calls.length) {
       const integration = calendar ?? mail
